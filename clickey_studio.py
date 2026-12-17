@@ -8,8 +8,8 @@ Módulos integrados:
 1. Grabación de Pantalla & Lupa (x2): Captura MP4 H.264 (24 FPS) de pantalla
    completa o región personalizada con soporte de Pausa/Reanudación en la
    misma pista, más lupa de visor fijo (x2) activable en vivo y arrastrable.
-2. Teleprompter: Ventana flotante con soporte Markdown, diapositivas múltiples,
-   autoscroll y transiciones suaves.
+2. Teleprompter: Ventana flotante con soporte Markdown, diapositivas múltiples
+   reordenables (drag & drop), autoscroll y transiciones suaves.
 3. Mouse & Focus Clicker: Registro de clics/scroll, ondas visuales alrededor
    del cursor y puntero ampliado.
 4. Teclas (Show Keys): Renderizado en vivo de pulsaciones, combinaciones y
@@ -1668,12 +1668,80 @@ class ClickeyStudioApp:
             self.redraw_textbox_background()
             self.apply_slide_visuals(self.current_slide_idx)
 
+    def move_slide(self, from_idx, to_idx):
+        """Reordena una diapositiva en self.slides manteniendo el seguimiento de la activa."""
+        if from_idx == to_idx or not (0 <= from_idx < len(self.slides)) or not (0 <= to_idx < len(self.slides)):
+            return
+        self.save_current_editor_slide()
+
+        slide_data = self.slides.pop(from_idx)
+        self.slides.insert(to_idx, slide_data)
+
+        # Actualizar índice de la diapositiva activa
+        if self.current_slide_idx == from_idx:
+            self.current_slide_idx = to_idx
+        elif from_idx < self.current_slide_idx <= to_idx:
+            self.current_slide_idx -= 1
+        elif to_idx <= self.current_slide_idx < from_idx:
+            self.current_slide_idx += 1
+
+        self.refresh_tab_bar()
+        if self.tb_win and self.tb_win.winfo_exists():
+            self.apply_slide_visuals(self.current_slide_idx, reset_scroll=False)
+
+    def _on_tab_press(self, event, idx):
+        self._tab_drag = {
+            "idx": idx,
+            "start_x": event.x_root,
+            "dragged": False,
+        }
+
+    def _on_tab_motion(self, event):
+        if not hasattr(self, "_tab_drag") or self._tab_drag.get("idx") is None:
+            return
+        if abs(event.x_root - self._tab_drag["start_x"]) > 6:
+            self._tab_drag["dragged"] = True
+
+    def _on_tab_release(self, event):
+        if not hasattr(self, "_tab_drag") or self._tab_drag.get("idx") is None:
+            return
+        from_idx = self._tab_drag["idx"]
+        dragged = self._tab_drag["dragged"]
+        self._tab_drag = {"idx": None, "start_x": 0, "dragged": False}
+
+        if not dragged:
+            self.select_editor_slide(from_idx)
+            return
+
+        # Calcular en qué posición se soltó según la coordenada X del mouse
+        target_idx = from_idx
+        for i, pill in enumerate(self._tab_pills):
+            if not pill.winfo_exists():
+                continue
+            px = pill.winfo_rootx()
+            pw = pill.winfo_width()
+            if px <= event.x_root <= px + pw:
+                target_idx = i
+                break
+        else:
+            # Si se soltó más allá del borde derecho o izquierdo
+            if self._tab_pills:
+                if event.x_root < self._tab_pills[0].winfo_rootx():
+                    target_idx = 0
+                elif event.x_root > self._tab_pills[-1].winfo_rootx() + self._tab_pills[-1].winfo_width():
+                    target_idx = len(self._tab_pills) - 1
+
+        if target_idx != from_idx:
+            self.move_slide(from_idx, target_idx)
+            self.sync_editor_to_current_slide()
+
     def refresh_tab_bar(self):
         if not hasattr(self, "tab_bar_frame") or not self.tab_bar_frame.winfo_exists():
             return
         for w in self.tab_bar_frame.winfo_children():
             w.destroy()
 
+        self._tab_pills = []
         for i, _ in enumerate(self.slides):
             is_active = (i == self.current_slide_idx)
             bg_col = THEME["bg_input"] if is_active else THEME["bg_card"]
@@ -1685,15 +1753,17 @@ class ClickeyStudioApp:
                 highlightthickness=1
             )
             tab_pill.pack(side="left", padx=(0, 4))
+            self._tab_pills.append(tab_pill)
 
-            lbl_num = tk.Button(
+            lbl_num = tk.Label(
                 tab_pill, text=f" {i + 1} ", font=("Segoe UI", 8, "bold"),
-                bg=bg_col, fg=fg_col, activebackground=THEME["bg_hover"],
-                activeforeground="#ffffff", relief="flat", bd=0,
-                cursor="hand2", command=lambda idx=i: self.select_editor_slide(idx)
+                bg=bg_col, fg=fg_col, cursor="hand2", padx=2, pady=1
             )
             lbl_num.pack(side="left", ipady=1)
-            self.add_tooltip(lbl_num, f"Seleccionar diapositiva {i + 1}")
+            lbl_num.bind("<ButtonPress-1>", lambda e, idx=i: self._on_tab_press(e, idx))
+            lbl_num.bind("<B1-Motion>", self._on_tab_motion)
+            lbl_num.bind("<ButtonRelease-1>", self._on_tab_release)
+            self.add_tooltip(lbl_num, f"Clic para seleccionar | Arrastra para reordenar diapositiva {i + 1}")
 
             if len(self.slides) > 1:
                 btn_del = tk.Button(
