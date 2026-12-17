@@ -9,7 +9,8 @@ Módulos integrados:
    completa o región personalizada con soporte de Pausa/Reanudación en la
    misma pista, más lupa de visor fijo (x2) activable en vivo y arrastrable.
 2. Teleprompter: Ventana flotante con soporte Markdown, diapositivas múltiples
-   reordenables (drag & drop), autoscroll y transiciones suaves.
+   reordenables con animación estilo Chrome y renombrables con doble clic,
+   autoscroll y transiciones suaves.
 3. Mouse & Focus Clicker: Registro de clics/scroll, ondas visuales alrededor
    del cursor y puntero ampliado.
 4. Teclas (Show Keys): Renderizado en vivo de pulsaciones, combinaciones y
@@ -315,7 +316,7 @@ class ClickeyStudioApp:
         # ------------------------------------------------------
         self.textbox_enabled = tk.BooleanVar(value=False)
         self.default_tb_bg = THEME["bg_card"]
-        self.slides = [{"text": DEFAULT_TEMPLATE, "bg": self.default_tb_bg}]
+        self.slides = [{"name": "1", "text": DEFAULT_TEMPLATE, "bg": self.default_tb_bg}]
         self.current_slide_idx = 0
 
         self.tb_font_size = tk.IntVar(value=15)
@@ -341,6 +342,16 @@ class ClickeyStudioApp:
         self.tb_pause_ticks = 0
         self.tb_active_speed = 25
         self.tb_active_f_size = 15
+
+        # Estado de animación de pestañas estilo Chrome
+        self._tab_anim_job = None
+        self._tab_pills = []
+        self._tab_widths = []
+        self._tab_current_x = {}
+        self._tab_target_x = {}
+        self._tab_add_current_x = 0.0
+        self._tab_add_target_x = 0
+        self._tab_drag = {"idx": None, "target_idx": None, "start_x_root": 0, "start_pill_x": 0, "dragged": False}
 
         # ------------------------------------------------------
         # ESTADO EN VIVO GENERAL Y BARRA FLOTANTE
@@ -559,7 +570,7 @@ class ClickeyStudioApp:
         if isinstance(loaded_slides, list) and loaded_slides:
             self.slides = copy.deepcopy(loaded_slides)
         else:
-            self.slides = [{"text": DEFAULT_TEMPLATE, "bg": self.default_tb_bg}]
+            self.slides = [{"name": "1", "text": DEFAULT_TEMPLATE, "bg": self.default_tb_bg}]
         self.current_slide_idx = max(0, min(len(self.slides) - 1, int(cfg.get("current_slide_idx", 0))))
         self.tb_font_size.set(int(cfg.get("tb_font_size", 15)))
         self.tb_speed_var.set(cfg.get("tb_speed", "Normal"))
@@ -1043,8 +1054,9 @@ class ClickeyStudioApp:
             "Abre una ventana flotante con tu guion en formato Markdown. Puedes moverla y redimensionarla libremente."
         )
 
-        self.tab_bar_frame = tk.Frame(parent, bg=THEME["bg_main"])
+        self.tab_bar_frame = tk.Frame(parent, bg=THEME["bg_main"], height=26)
         self.tab_bar_frame.pack(fill="x", pady=(4, 2))
+        self.tab_bar_frame.pack_propagate(False)
         self.refresh_tab_bar()
 
         current_bg = self.slides[self.current_slide_idx]["bg"]
@@ -1621,7 +1633,7 @@ class ClickeyStudioApp:
             self.destroy_textbox_window()
 
     # ==========================================================
-    # 2. GESTIÓN DE DIAPOSITIVAS DEL TELEPROMPTER
+    # 2. GESTIÓN DE DIAPOSITIVAS DEL TELEPROMPTER (ESTILO CHROME)
     # ==========================================================
     def save_current_editor_slide(self):
         if hasattr(self, "editor_text") and self.editor_text.winfo_exists():
@@ -1647,7 +1659,8 @@ class ClickeyStudioApp:
 
     def add_editor_slide(self):
         self.save_current_editor_slide()
-        self.slides.append({"text": DEFAULT_TEMPLATE, "bg": self.default_tb_bg})
+        new_num = len(self.slides) + 1
+        self.slides.append({"name": str(new_num), "text": DEFAULT_TEMPLATE, "bg": self.default_tb_bg})
         self.current_slide_idx = len(self.slides) - 1
         self.sync_editor_to_current_slide()
         if self.tb_win and self.tb_win.winfo_exists():
@@ -1677,7 +1690,6 @@ class ClickeyStudioApp:
         slide_data = self.slides.pop(from_idx)
         self.slides.insert(to_idx, slide_data)
 
-        # Actualizar índice de la diapositiva activa
         if self.current_slide_idx == from_idx:
             self.current_slide_idx = to_idx
         elif from_idx < self.current_slide_idx <= to_idx:
@@ -1685,104 +1697,264 @@ class ClickeyStudioApp:
         elif to_idx <= self.current_slide_idx < from_idx:
             self.current_slide_idx += 1
 
-        self.refresh_tab_bar()
-        if self.tb_win and self.tb_win.winfo_exists():
-            self.apply_slide_visuals(self.current_slide_idx, reset_scroll=False)
+    def _compute_tab_targets(self, drag_idx=None, drag_x=None):
+        """Calcula las posiciones X destino de cada pestaña y el botón +."""
+        gap = 4
+        order = list(range(len(self._tab_pills)))
+
+        if drag_idx is not None and drag_x is not None:
+            drag_w = self._tab_widths[drag_idx]
+            drag_center = drag_x + drag_w / 2
+            temp_x = 0
+            insert_pos = len(order) - 1
+            other_indices = [i for i in order if i != drag_idx]
+            for k, i in enumerate(other_indices):
+                w = self._tab_widths[i]
+                if drag_center < temp_x + w / 2:
+                    insert_pos = k
+                    break
+                temp_x += w + gap
+
+            order.remove(drag_idx)
+            order.insert(insert_pos, drag_idx)
+            self._tab_drag["target_idx"] = insert_pos
+
+        targets = {}
+        x = 0
+        for i in order:
+            targets[i] = x
+            x += self._tab_widths[i] + gap
+
+        return targets, x + 2
+
+    def _animate_tabs_step(self):
+        """Interpola suavemente la posición horizontal de las pestañas (efecto Chrome)."""
+        if not hasattr(self, "tab_bar_frame") or not self.tab_bar_frame.winfo_exists():
+            self._tab_anim_job = None
+            return
+
+        bar_h = 26
+        drag_idx = self._tab_drag.get("idx") if hasattr(self, "_tab_drag") and self._tab_drag.get("dragged") else None
+        still_moving = False
+
+        for i, pill in enumerate(self._tab_pills):
+            if not pill.winfo_exists() or i == drag_idx:
+                continue
+            target_x = self._tab_target_x.get(i, 0)
+            curr_x = self._tab_current_x.get(i, target_x)
+            diff = target_x - curr_x
+            if abs(diff) > 0.6:
+                curr_x += diff * 0.32
+                still_moving = True
+            else:
+                curr_x = float(target_x)
+            self._tab_current_x[i] = curr_x
+            pill.place(x=int(round(curr_x)), y=0, height=bar_h)
+
+        # Animar también el botón '+'
+        if hasattr(self, "_btn_add_slide") and self._btn_add_slide.winfo_exists():
+            add_target = self._tab_add_target_x
+            add_curr = self._tab_add_current_x
+            diff = add_target - add_curr
+            if abs(diff) > 0.6:
+                add_curr += diff * 0.32
+                still_moving = True
+            else:
+                add_curr = float(add_target)
+            self._tab_add_current_x = add_curr
+            self._btn_add_slide.place(x=int(round(add_curr)), y=0, height=bar_h)
+
+        if still_moving or drag_idx is not None:
+            self._tab_anim_job = self.root.after(12, self._animate_tabs_step)
+        else:
+            self._tab_anim_job = None
+
+    def _start_tab_animation(self):
+        if not getattr(self, "_tab_anim_job", None):
+            self._tab_anim_job = self.root.after(12, self._animate_tabs_step)
 
     def _on_tab_press(self, event, idx):
+        if hasattr(self, "_rename_entry") and self._rename_entry and self._rename_entry.winfo_exists():
+            return
+        pill = self._tab_pills[idx]
         self._tab_drag = {
             "idx": idx,
-            "start_x": event.x_root,
+            "target_idx": idx,
+            "start_x_root": event.x_root,
+            "start_pill_x": pill.winfo_x(),
             "dragged": False,
         }
 
     def _on_tab_motion(self, event):
         if not hasattr(self, "_tab_drag") or self._tab_drag.get("idx") is None:
             return
-        if abs(event.x_root - self._tab_drag["start_x"]) > 6:
+        idx = self._tab_drag["idx"]
+        dx = event.x_root - self._tab_drag["start_x_root"]
+
+        if abs(dx) > 4:
             self._tab_drag["dragged"] = True
+
+        if self._tab_drag["dragged"]:
+            bar_h = 26
+            max_x = max(0, self.tab_bar_frame.winfo_width() - self._tab_widths[idx] - 32)
+            new_x = max(0, min(max_x, self._tab_drag["start_pill_x"] + dx))
+
+            # La pestaña arrastrada sigue exactamente al mouse por encima de las demás
+            pill = self._tab_pills[idx]
+            pill.place(x=int(new_x), y=0, height=bar_h)
+            pill.lift()
+            self._tab_current_x[idx] = float(new_x)
+
+            # Recalcular a dónde deben deslizarse las demás
+            targets, add_x = self._compute_tab_targets(drag_idx=idx, drag_x=new_x)
+            self._tab_target_x = targets
+            self._tab_add_target_x = add_x
+            self._start_tab_animation()
 
     def _on_tab_release(self, event):
         if not hasattr(self, "_tab_drag") or self._tab_drag.get("idx") is None:
             return
         from_idx = self._tab_drag["idx"]
+        to_idx = self._tab_drag.get("target_idx", from_idx)
         dragged = self._tab_drag["dragged"]
-        self._tab_drag = {"idx": None, "start_x": 0, "dragged": False}
+        self._tab_drag = {"idx": None, "target_idx": None, "start_x_root": 0, "start_pill_x": 0, "dragged": False}
 
         if not dragged:
             self.select_editor_slide(from_idx)
             return
 
-        # Calcular en qué posición se soltó según la coordenada X del mouse
-        target_idx = from_idx
-        for i, pill in enumerate(self._tab_pills):
-            if not pill.winfo_exists():
-                continue
-            px = pill.winfo_rootx()
-            pw = pill.winfo_width()
-            if px <= event.x_root <= px + pw:
-                target_idx = i
-                break
-        else:
-            # Si se soltó más allá del borde derecho o izquierdo
-            if self._tab_pills:
-                if event.x_root < self._tab_pills[0].winfo_rootx():
-                    target_idx = 0
-                elif event.x_root > self._tab_pills[-1].winfo_rootx() + self._tab_pills[-1].winfo_width():
-                    target_idx = len(self._tab_pills) - 1
-
-        if target_idx != from_idx:
-            self.move_slide(from_idx, target_idx)
+        if to_idx != from_idx:
+            self.move_slide(from_idx, to_idx)
             self.sync_editor_to_current_slide()
+            if self.tb_win and self.tb_win.winfo_exists():
+                self.apply_slide_visuals(self.current_slide_idx, reset_scroll=False)
+        else:
+            targets, add_x = self._compute_tab_targets()
+            self._tab_target_x = targets
+            self._tab_add_target_x = add_x
+            self._start_tab_animation()
+
+    def _on_tab_double_click(self, event, idx):
+        """Permite renombrar la pestaña directamente haciendo doble clic."""
+        self._tab_drag = {"idx": None, "target_idx": None, "start_x_root": 0, "start_pill_x": 0, "dragged": False}
+        pill = self._tab_pills[idx]
+        if not pill.winfo_exists():
+            return
+
+        current_name = self.slides[idx].get("name") or str(idx + 1)
+
+        entry = tk.Entry(
+            pill, font=("Segoe UI", 8, "bold"),
+            bg=THEME["bg_hover"], fg=THEME["accent_yellow"],
+            insertbackground=THEME["accent_yellow"],
+            relief="flat", bd=0, justify="center",
+            width=max(6, len(current_name) + 2)
+        )
+        entry.insert(0, current_name)
+        entry.select_range(0, "end")
+        entry.place(x=1, y=1, relwidth=1, relheight=1, width=-2, height=-2)
+        entry.focus_set()
+        self._rename_entry = entry
+
+        def save_name(e=None):
+            if not entry.winfo_exists():
+                return
+            new_name = entry.get().strip()
+            if new_name:
+                self.slides[idx]["name"] = new_name[:20]
+            self._rename_entry = None
+            entry.destroy()
+            self.refresh_tab_bar()
+
+        def cancel_name(e=None):
+            if not entry.winfo_exists():
+                return
+            self._rename_entry = None
+            entry.destroy()
+            self.refresh_tab_bar()
+
+        entry.bind("<Return>", save_name)
+        entry.bind("<FocusOut>", save_name)
+        entry.bind("<Escape>", cancel_name)
 
     def refresh_tab_bar(self):
         if not hasattr(self, "tab_bar_frame") or not self.tab_bar_frame.winfo_exists():
             return
+
+        # Cancelar cualquier animación pendiente antes de reconstruir
+        if getattr(self, "_tab_anim_job", None):
+            try:
+                self.root.after_cancel(self._tab_anim_job)
+            except Exception:
+                pass
+            self._tab_anim_job = None
+
         for w in self.tab_bar_frame.winfo_children():
             w.destroy()
 
         self._tab_pills = []
-        for i, _ in enumerate(self.slides):
+        self._tab_widths = []
+        self._tab_current_x = {}
+        self._tab_target_x = {}
+        self._tab_drag = {"idx": None, "target_idx": None, "start_x_root": 0, "start_pill_x": 0, "dragged": False}
+
+        for i, slide in enumerate(self.slides):
             is_active = (i == self.current_slide_idx)
             bg_col = THEME["bg_input"] if is_active else THEME["bg_card"]
             fg_col = THEME["accent_yellow"] if is_active else THEME["text_secondary"]
+            tab_label = slide.get("name") or str(i + 1)
 
             tab_pill = tk.Frame(
                 self.tab_bar_frame, bg=bg_col,
                 highlightbackground=THEME["accent_blue"] if is_active else THEME["border"],
                 highlightthickness=1
             )
-            tab_pill.pack(side="left", padx=(0, 4))
-            self._tab_pills.append(tab_pill)
 
             lbl_num = tk.Label(
-                tab_pill, text=f" {i + 1} ", font=("Segoe UI", 8, "bold"),
-                bg=bg_col, fg=fg_col, cursor="hand2", padx=2, pady=1
+                tab_pill, text=f" {tab_label} ", font=("Segoe UI", 8, "bold"),
+                bg=bg_col, fg=fg_col, cursor="hand2", padx=4, pady=2
             )
-            lbl_num.pack(side="left", ipady=1)
+            lbl_num.pack(side="left", fill="y")
             lbl_num.bind("<ButtonPress-1>", lambda e, idx=i: self._on_tab_press(e, idx))
             lbl_num.bind("<B1-Motion>", self._on_tab_motion)
             lbl_num.bind("<ButtonRelease-1>", self._on_tab_release)
-            self.add_tooltip(lbl_num, f"Clic para seleccionar | Arrastra para reordenar diapositiva {i + 1}")
+            lbl_num.bind("<Double-Button-1>", lambda e, idx=i: self._on_tab_double_click(e, idx))
+            self.add_tooltip(lbl_num, "Clic: seleccionar | Doble clic: renombrar | Arrastrar: mover")
 
             if len(self.slides) > 1:
                 btn_del = tk.Button(
                     tab_pill, text="×", font=("Segoe UI", 8, "bold"),
                     bg=bg_col, fg=THEME["accent_red"], activebackground=THEME["accent_red"],
                     activeforeground=THEME["dark_ink"], relief="flat", bd=0,
-                    cursor="hand2", command=lambda idx=i: self.remove_editor_slide(idx)
+                    cursor="hand2", padx=3, command=lambda idx=i: self.remove_editor_slide(idx)
                 )
-                btn_del.pack(side="left", padx=(0, 3))
-                self.add_tooltip(btn_del, f"Eliminar diapositiva {i + 1}")
+                btn_del.pack(side="left", fill="y", padx=(0, 2))
+                self.add_tooltip(btn_del, f"Eliminar pestaña '{tab_label}'")
 
-        btn_add = tk.Button(
+            tab_pill.update_idletasks()
+            pill_w = max(36, tab_pill.winfo_reqwidth() + 4)
+            self._tab_pills.append(tab_pill)
+            self._tab_widths.append(pill_w)
+
+        self._btn_add_slide = tk.Button(
             self.tab_bar_frame, text=" + ", font=("Segoe UI", 8, "bold"),
             bg=THEME["bg_card"], fg=THEME["accent_green"], activebackground=THEME["accent_green"],
             activeforeground=THEME["dark_ink"], relief="flat", bd=0,
             cursor="hand2", command=self.add_editor_slide
         )
-        btn_add.pack(side="left", padx=(2, 0), ipady=1)
-        self.add_tooltip(btn_add, "Añadir una nueva diapositiva al Teleprompter")
+        self.add_tooltip(self._btn_add_slide, "Añadir una nueva diapositiva al Teleprompter")
+
+        self.tab_bar_frame.update_idletasks()
+        targets, add_x = self._compute_tab_targets()
+        self._tab_target_x = targets
+        self._tab_current_x = {i: float(x) for i, x in targets.items()}
+        self._tab_add_target_x = add_x
+        self._tab_add_current_x = float(add_x)
+
+        bar_h = 26
+        for i, pill in enumerate(self._tab_pills):
+            pill.place(x=targets[i], y=0, height=bar_h)
+        self._btn_add_slide.place(x=add_x, y=0, height=bar_h)
 
     # ==========================================================
     # 3. RENDERIZADOR MARKDOWN PARA EL TELEPROMPTER
