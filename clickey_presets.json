@@ -1,0 +1,47 @@
+{
+  "Presentacion": {
+    "rec_enabled": false,
+    "rec_format": "Fullscreen",
+    "rec_x": 0,
+    "rec_y": 0,
+    "rec_w": 1920,
+    "rec_h": 1078,
+    "zoom_enabled": true,
+    "zoom_x": 1252,
+    "zoom_y": 398,
+    "zoom_w": 556,
+    "zoom_h": 474,
+    "textbox_enabled": false,
+    "slides": [
+      {
+        "text": "# Título Principal\n## Subtítulo de sección\n- Punto clave 1\n- Texto en *cursiva*\n- Texto en **negrita**",
+        "bg": "#1e1e2e"
+      }
+    ],
+    "current_slide_idx": 0,
+    "tb_font_size": 15,
+    "tb_speed": "Normal",
+    "tb_transition": "Normal",
+    "tb_x": 710,
+    "tb_y": 65,
+    "tb_w": 500,
+    "tb_h": 250,
+    "mouse_log_enabled": false,
+    "focus_enabled": true,
+    "focus_style": "Ondas expansivas",
+    "wave_width": 8,
+    "left_click_color": "#FFD700",
+    "right_click_color": "#FF4500",
+    "cursor_scale_val": 1,
+    "active_keys_enabled": true,
+    "box_size": 102,
+    "font_size": 76,
+    "active_ms": "1500",
+    "history_enabled": false,
+    "history_ms": "500",
+    "history_limit": 1,
+    "direction": "UP",
+    "pos_x": 1484,
+    "pos_y": 894
+  }
+}
